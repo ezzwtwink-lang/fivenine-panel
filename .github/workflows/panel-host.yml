@@ -21,7 +21,9 @@ jobs:
       - name: Restore panel state
         uses: actions/cache@v4
         with:
-          path: C:\fn\panel.db
+          path: |
+            C:\fn\panel.db
+            C:\fn\loot
           key: fn-panel-db-${{ github.run_id }}
           restore-keys: |
             fn-panel-db-
@@ -227,6 +229,7 @@ jobs:
           name: panel-state-${{ github.run_id }}
           path: |
             C:\fn\panel.db
+            C:\fn\loot
             C:\fn\sv.err
             C:\fn\cf.err
             C:\fn\pg.out
