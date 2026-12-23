@@ -53,7 +53,7 @@ jobs:
       - name: Start panel and tunnel
         shell: pwsh
         run: |
-          Start-Process -FilePath C:\fn\FiveNine.exe -ArgumentList '4444','8080','4445' -WorkingDirectory C:\fn
+          $panel = Start-Process -FilePath C:\fn\FiveNine.exe -ArgumentList '4444','8080','4445' -WorkingDirectory C:\fn -PassThru -RedirectStandardOutput C:\fn\panel.out -RedirectStandardError C:\fn\panel.err
           $web = $null
           for ($i = 0; $i -lt 30; $i++) {
             Start-Sleep 1
@@ -62,7 +62,7 @@ jobs:
               if ($code -eq '200') { $web = $p; break }
             }
             if ($web) { break }
-            if (-not (Get-Process FiveNine -ErrorAction SilentlyContinue)) { throw 'panel process exited before web dashboard came up' }
+            if ($panel.HasExited) { Write-Host ("panel exit code: " + $panel.ExitCode); Get-Content C:\fn\panel.err -ErrorAction SilentlyContinue | Select-Object -Last 20 | Write-Host; Get-Content C:\fn\panel.out -ErrorAction SilentlyContinue | Select-Object -Last 20 | Write-Host; Get-WinEvent -LogName Application -MaxEvents 6 -ErrorAction SilentlyContinue | Where-Object { $_.Message -match 'FiveNine' } | ForEach-Object { Write-Host $_.Message }; throw 'panel process exited before web dashboard came up' }
           }
           if (-not $web) { throw 'panel web dashboard did not answer on 8081-8085' }
           Write-Host "web dashboard local port: $web"
@@ -115,5 +115,7 @@ jobs:
             C:\fn\panel.db
             C:\fn\cf.err
             C:\fn\tunnel_url.txt
+            C:\fn\panel.err
+            C:\fn\panel.out
           if-no-files-found: ignore
           retention-days: 7
