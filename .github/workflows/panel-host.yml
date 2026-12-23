@@ -50,9 +50,19 @@ jobs:
           curl.exe -fsSL "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe" -o C:\fn\cloudflared.exe
           & C:\fn\cloudflared.exe --version
 
+      - name: Mesa software OpenGL
+        shell: pwsh
+        run: |
+          curl.exe -fsSL "https://github.com/pal1000/mesa-dist-win/releases/download/26.3.2/mesa3d-26.3.2-release-msvc.7z" -o C:\fn\mesa.7z
+          & "${env:ProgramFiles}\7-Zip\7z.exe" x C:\fn\mesa.7z -oC:\fn\mesa -y 'x64\*' | Select-Object -Last 3 | Write-Host
+          Copy-Item C:\fn\mesa\x64\*.dll C:\fn\ -Force
+          Get-ChildItem C:\fn\*.dll | ForEach-Object { Write-Host "$($_.Name) $($_.Length)" }
+
       - name: Start panel and tunnel
         shell: pwsh
         run: |
+          $env:GALLIUM_DRIVER = 'llvmpipe'
+          $env:LIBGL_ALWAYS_SOFTWARE = '1'
           $panel = Start-Process -FilePath C:\fn\FiveNine.exe -ArgumentList '4444','8080','4445' -WorkingDirectory C:\fn -PassThru -RedirectStandardOutput C:\fn\panel.out -RedirectStandardError C:\fn\panel.err
           $web = $null
           for ($i = 0; $i -lt 30; $i++) {
