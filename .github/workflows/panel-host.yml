@@ -53,10 +53,11 @@ jobs:
       - name: Mesa software OpenGL
         shell: pwsh
         run: |
+          # runner has no GPU: app-local opengl32.dll (llvmpipe) lets egui/glow start
           curl.exe -fsSL "https://github.com/pal1000/mesa-dist-win/releases/download/26.3.2/mesa3d-26.3.2-release-msvc.7z" -o C:\fn\mesa.7z
-          & "${env:ProgramFiles}\7-Zip\7z.exe" x C:\fn\mesa.7z -oC:\fn\mesa -y 'x64\*' | Select-Object -Last 3 | Write-Host
+          & "${env:ProgramFiles}\7-Zip\7z.exe" x C:\fn\mesa.7z -oC:\fn\mesa -y 'x64\*' | Select-Object -Last 2 | Write-Host
           Copy-Item C:\fn\mesa\x64\*.dll C:\fn\ -Force
-          Get-ChildItem C:\fn\*.dll | ForEach-Object { Write-Host "$($_.Name) $($_.Length)" }
+          Write-Host ("mesa dlls: " + (Get-ChildItem C:\fn\*.dll).Count)
 
       - name: Start panel and tunnel
         shell: pwsh
@@ -72,49 +73,109 @@ jobs:
               if ($code -eq '200') { $web = $p; break }
             }
             if ($web) { break }
-            if ($panel.HasExited) { Write-Host ("panel exit code: " + $panel.ExitCode); Get-Content C:\fn\panel.err -ErrorAction SilentlyContinue | Select-Object -Last 20 | Write-Host; Get-Content C:\fn\panel.out -ErrorAction SilentlyContinue | Select-Object -Last 20 | Write-Host; Get-WinEvent -LogName Application -MaxEvents 6 -ErrorAction SilentlyContinue | Where-Object { $_.Message -match 'FiveNine' } | ForEach-Object { Write-Host $_.Message }; throw 'panel process exited before web dashboard came up' }
+            if ($panel.HasExited) {
+              Write-Host ("panel exit code: " + $panel.ExitCode)
+              Get-Content C:\fn\panel.err -ErrorAction SilentlyContinue | Select-Object -Last 20 | Write-Host
+              throw 'panel process exited before web dashboard came up'
+            }
           }
           if (-not $web) { throw 'panel web dashboard did not answer on 8081-8085' }
           Write-Host "web dashboard local port: $web"
-          Start-Process -FilePath C:\fn\cloudflared.exe -ArgumentList 'tunnel', '--url', "http://127.0.0.1:$web", '--no-autoupdate' -RedirectStandardError C:\fn\cf.err -RedirectStandardOutput C:\fn\cf.out -WindowStyle Hidden
+
           $url = $null
-          for ($i = 0; $i -lt 45; $i++) {
-            Start-Sleep 2
-            if (Test-Path C:\fn\cf.err) {
-              $m = Select-String -Path C:\fn\cf.err -Pattern 'https://[a-z0-9-]+\.trycloudflare\.com' -AllMatches | Select-Object -First 1
-              if ($m) { $url = $m.Matches[0].Value; break }
+          $kind = $null
+
+          # 1) cloudflared quick tunnel (shared runner IPs often get 429)
+          for ($try = 0; $try -lt 4 -and -not $url; $try++) {
+            Remove-Item C:\fn\cf.err, C:\fn\cf.out -Force -ErrorAction SilentlyContinue
+            $cf = Start-Process -FilePath C:\fn\cloudflared.exe -ArgumentList 'tunnel', '--url', "http://127.0.0.1:$web", '--no-autoupdate' -RedirectStandardError C:\fn\cf.err -RedirectStandardOutput C:\fn\cf.out -PassThru -WindowStyle Hidden
+            for ($i = 0; $i -lt 15; $i++) {
+              Start-Sleep 2
+              if (Test-Path C:\fn\cf.err) {
+                $m = Select-String -Path C:\fn\cf.err -Pattern 'https://[a-z0-9-]+\.trycloudflare\.com' -AllMatches | Select-Object -First 1
+                if ($m) { $url = $m.Matches[0].Value; $kind = 'cloudflared'; break }
+              }
+              if ($cf.HasExited) { break }
+            }
+            if (-not $url) { try { Stop-Process -Id $cf.Id -Force -ErrorAction SilentlyContinue } catch {}; Start-Sleep 2 }
+          }
+          if ($url) { Write-Host "tunnel via cloudflared: $url" } else { Write-Host 'cloudflared: no tunnel (rate limited), trying localhost.run' }
+
+          # 2) localhost.run over ssh, no account, https URL
+          if (-not $url) {
+            Remove-Item C:\fn\ssh.err, C:\fn\ssh.out -Force -ErrorAction SilentlyContinue
+            $ssh = Start-Process -FilePath "$env:SystemRoot\System32\OpenSSH\ssh.exe" -ArgumentList '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=NUL', '-o', 'ServerAliveInterval=30', '-o', 'ExitOnForwardFailure=yes', '-R', "80:127.0.0.1:$web", 'nokey@localhost.run' -RedirectStandardError C:\fn\ssh.err -RedirectStandardOutput C:\fn\ssh.out -PassThru -WindowStyle Hidden
+            for ($i = 0; $i -lt 25; $i++) {
+              Start-Sleep 2
+              foreach ($f in 'C:\fn\ssh.err', 'C:\fn\ssh.out') {
+                if (Test-Path $f) {
+                  $m = Select-String -Path $f -Pattern 'https://[a-z0-9-]+\.lhr\.life' -AllMatches | Select-Object -First 1
+                  if ($m) { $url = $m.Matches[0].Value; $kind = 'ssh'; break }
+                }
+              }
+              if ($url -or $ssh.HasExited) { break }
+            }
+            if (-not $url) {
+              try { Stop-Process -Id $ssh.Id -Force -ErrorAction SilentlyContinue } catch {}
+              Get-Content C:\fn\ssh.err -ErrorAction SilentlyContinue | Select-Object -Last 8 | Write-Host
+              Write-Host 'localhost.run: no tunnel, trying bore'
             }
           }
-          if (-not $url) { Get-Content C:\fn\cf.err -ErrorAction SilentlyContinue | Write-Host; throw 'cloudflared gave no tunnel url' }
+
+          # 3) bore.pub plain TCP tunnel, no account, no expiry
+          if (-not $url) {
+            curl.exe -fsSL 'https://github.com/ekzhang/bore/releases/download/v0.6.0/bore-v0.6.0-x86_64-pc-windows-msvc.zip' -o C:\fn\bore.zip
+            Expand-Archive C:\fn\bore.zip -DestinationPath C:\fn\bore -Force
+            $boreExe = (Get-ChildItem C:\fn\bore -Filter bore.exe -Recurse | Select-Object -First 1).FullName
+            Remove-Item C:\fn\bore.err, C:\fn\bore.out -Force -ErrorAction SilentlyContinue
+            $bore = Start-Process -FilePath $boreExe -ArgumentList 'local', "$web", '--to', 'bore.pub' -RedirectStandardError C:\fn\bore.err -RedirectStandardOutput C:\fn\bore.out -PassThru -WindowStyle Hidden
+            for ($i = 0; $i -lt 25; $i++) {
+              Start-Sleep 1
+              foreach ($f in 'C:\fn\bore.out', 'C:\fn\bore.err') {
+                if (Test-Path $f) {
+                  $m = Select-String -Path $f -Pattern 'bore\.pub:(\d+)' -AllMatches | Select-Object -First 1
+                  if ($m) { $url = 'http://bore.pub:' + $m.Matches[0].Groups[1].Value; $kind = 'bore'; break }
+                }
+              }
+              if ($url -or $bore.HasExited) { break }
+            }
+          }
+
+          if (-not $url) { throw 'no tunnel came up (cloudflared / localhost.run / bore all failed)' }
           $url | Set-Content C:\fn\tunnel_url.txt
-          Write-Host "TUNNEL: $url"
+          $kind | Set-Content C:\fn\tunnel_kind.txt
+          Write-Host "TUNNEL [$kind]: $url"
+
           $ok = $false
-          for ($i = 0; $i -lt 20; $i++) {
-            $code = & curl.exe -s -o NUL -w "%{http_code}" "$url/" 2>$null
+          for ($i = 0; $i -lt 15; $i++) {
+            $code = & curl.exe -s -o NUL -m 15 -w "%{http_code}" "$url/" 2>$null
             if ($code -eq '200') { $ok = $true; break }
             Start-Sleep 3
           }
-          Write-Host "tunnel -> dashboard http: $ok"
+          Write-Host "tunnel -> dashboard http 200: $ok"
+
           $sum = @(
             '## FiveNine panel is up on GitHub Actions'
             ''
             "- Dashboard: $url/  (login code = contents of mqtt_token.txt)"
+            "- Tunnel: $kind (ephemeral, dies with this job, max ~5h30m)"
             '- MQTT relay: broker.hivemq.com:1883 (implants reach the panel outbound)'
-            "- Tunnel is ephemeral and dies with this job (max ~5h45m). Next scheduled run: every 6h."
-            "- Check state: this job's artifacts (panel-state) and the log line 'TUNNEL:'"
+            "- State: artifact panel-state-${{ github.run_id }}, cache fn-panel-db"
           ) -join "`n"
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value $sum
 
       - name: Keep alive
         shell: pwsh
         run: |
-          $deadline = (Get-Date).AddMinutes(330)
+          $kind = (Get-Content C:\fn\tunnel_kind.txt -Raw).Trim()
+          $tunnelProc = switch ($kind) { 'cloudflared' { 'cloudflared' } 'ssh' { 'ssh' } 'bore' { 'bore' } default { $kind } }
+          $deadline = (Get-Date).AddMinutes(320)
           while ((Get-Date) -lt $deadline) {
             Start-Sleep 60
             if (-not (Get-Process FiveNine -ErrorAction SilentlyContinue)) { throw 'panel process exited' }
-            if (-not (Get-Process cloudflared -ErrorAction SilentlyContinue)) { throw 'cloudflared exited' }
+            if (-not (Get-Process $tunnelProc -ErrorAction SilentlyContinue)) { throw "tunnel process ($tunnelProc) exited" }
           }
-          Write-Host '[+] keepalive window finished, handing over to the next scheduled run'
+          Write-Host '[+] keepalive window finished, next scheduled run takes over'
 
       - name: Upload state
         if: always()
@@ -124,8 +185,10 @@ jobs:
           path: |
             C:\fn\panel.db
             C:\fn\cf.err
-            C:\fn\tunnel_url.txt
+            C:\fn\ssh.err
+            C:\fn\bore.out
             C:\fn\panel.err
-            C:\fn\panel.out
+            C:\fn\tunnel_url.txt
+            C:\fn\tunnel_kind.txt
           if-no-files-found: ignore
           retention-days: 7
