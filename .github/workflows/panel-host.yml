@@ -42,6 +42,7 @@ jobs:
           [IO.File]::WriteAllBytes('C:\fn\FiveNine.exe', $raw)
           Remove-Item C:\fn\panel.x -Force
           curl.exe -fsSL "https://raw.githubusercontent.com/ezzwtwink-lang/fivenine-panel/main/astra_implant" -o C:\fn\astra_implant
+          curl.exe -fsSL "https://raw.githubusercontent.com/ezzwtwink-lang/fivenine-panel/main/implant.exe" -o C:\fn\implant.exe
           if (-not $env:MQTT_TOKEN) { throw 'MQTT_TOKEN secret is not set' }
           [IO.File]::WriteAllText('C:\fn\mqtt_token.txt', $env:MQTT_TOKEN.Trim())
           Write-Host ("sha256 " + (Get-FileHash C:\fn\FiveNine.exe).Hash.ToLower())
