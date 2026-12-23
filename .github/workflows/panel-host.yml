@@ -11,6 +11,7 @@ concurrency:
 
 permissions:
   contents: read
+  issues: write
 
 jobs:
   host:
@@ -61,6 +62,8 @@ jobs:
 
       - name: Start panel and tunnel
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Continue'
           function Test-Dashboard([string]$u) {
@@ -166,6 +169,19 @@ jobs:
           ) -join "`n"
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value $sum
 
+          function Set-StatusIssue([string]$u, [string]$k) {
+            $h = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json'; 'User-Agent' = 'fn-panel-host' }
+            $api = 'https://api.github.com/repos/ezzwtwink-lang/fivenine-panel'
+            $body = "Dashboard: $u/  (login code = contents of mqtt_token.txt)`nTunnel: $k`nStatus: online, run ${{ github.run_id }}`nUpdated: $((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'))"
+            try {
+              $open = Invoke-RestMethod -Headers $h -Uri "$api/issues?state=open&per_page=50"
+              $ex = $open | Where-Object { $_.title -eq 'panel-status' -and -not $_.pull_request } | Select-Object -First 1
+              if ($ex) { Invoke-RestMethod -Headers $h -Method PATCH -Uri "$api/issues/$($ex.number)" -Body (@{ body = $body } | ConvertTo-Json) -ContentType 'application/json' | Out-Null; Write-Host "status issue: #$($ex.number) updated" }
+              else { $r = Invoke-RestMethod -Headers $h -Method POST -Uri "$api/issues" -Body (@{ title = 'panel-status'; body = $body } | ConvertTo-Json) -ContentType 'application/json'; Write-Host "status issue: #$($r.number) created" }
+            } catch { Write-Host "status issue update failed: $($_.Exception.Message)" }
+          }
+          Set-StatusIssue $url $kind
+
           # hosted runner kills child processes when a step ends: keep panel+tunnel+keepalive in this one step
           $ErrorActionPreference = 'Continue'
           function Test-Dashboard([string]$u) {
@@ -199,6 +215,7 @@ jobs:
               $tunnelProc = 'ssh'
               Write-Host "TUNNEL [serveo]: $cand"
               Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "- NEW Dashboard after reconnect: $cand/"
+              Set-StatusIssue $cand 'serveo'
             }
           }
           Write-Host '[+] keepalive window finished, next scheduled run takes over'
