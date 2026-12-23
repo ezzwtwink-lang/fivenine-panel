@@ -64,7 +64,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Continue'
           function Test-Dashboard([string]$u) {
-            for ($i = 0; $i -lt 20; $i++) {
+            for ($i = 0; $i -lt 15; $i++) {
               $code = & curl.exe -s -o NUL -m 12 -w "%{http_code}" "$u/" 2>$null
               if ($code -eq '200') { return $true }
               Start-Sleep 3
@@ -94,8 +94,26 @@ jobs:
           $url = $null
           $kind = $null
 
-          # 1) cloudflared quick tunnel, http2 (runner UDP is unreliable, shared IPs get 429)
-          for ($try = 0; $try -lt 3 -and -not $url; $try++) {
+          # 1) serveo over ssh/443: instant hostname, no account, no DNS wait
+          Remove-Item C:\fn\sv.err, C:\fn\sv.out -Force -ErrorAction SilentlyContinue
+          $sv = Start-Process -FilePath "$env:SystemRoot\System32\OpenSSH\ssh.exe" -ArgumentList '-p', '443', '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=NUL', '-o', 'ServerAliveInterval=30', '-o', 'ExitOnForwardFailure=yes', '-R', "80:127.0.0.1:$web", 'serveo.net' -RedirectStandardError C:\fn\sv.err -RedirectStandardOutput C:\fn\sv.out -PassThru -WindowStyle Hidden
+          $cand = $null
+          for ($i = 0; $i -lt 25; $i++) {
+            Start-Sleep 2
+            $m = Select-String -Path C:\fn\sv.err, C:\fn\sv.out -Pattern 'https://[a-z0-9-]+\.serveousercontent\.com' -AllMatches -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($m) { $cand = $m.Matches[0].Value; break }
+            if ($sv.HasExited) { break }
+          }
+          if ($cand -and (Test-Dashboard $cand)) { $url = $cand; $kind = 'serveo' }
+          else {
+            try { Stop-Process -Id $sv.Id -Force -ErrorAction SilentlyContinue } catch {}
+            Get-Content C:\fn\sv.err -ErrorAction SilentlyContinue | Select-Object -Last 5 | Write-Host
+            Write-Host 'serveo: no reachable tunnel, trying cloudflared'
+          }
+          if ($url) { Write-Host "tunnel via serveo: $url" }
+
+          # 2) cloudflared quick tunnel, http2
+          for ($try = 0; $try -lt 2 -and -not $url; $try++) {
             Remove-Item C:\fn\cf.err, C:\fn\cf.out -Force -ErrorAction SilentlyContinue
             $cf = Start-Process -FilePath C:\fn\cloudflared.exe -ArgumentList 'tunnel', '--protocol', 'http2', '--url', "http://127.0.0.1:$web", '--no-autoupdate' -RedirectStandardError C:\fn\cf.err -RedirectStandardOutput C:\fn\cf.out -PassThru -WindowStyle Hidden
             $cand = $null
@@ -111,57 +129,29 @@ jobs:
             else {
               try { Stop-Process -Id $cf.Id -Force -ErrorAction SilentlyContinue } catch {}
               Write-Host "cloudflared attempt $($try + 1): no reachable tunnel"
-              Start-Sleep 2
             }
           }
-          if ($url) { Write-Host "tunnel via cloudflared: $url" } else { Write-Host 'cloudflared: no reachable tunnel, trying localhost.run' }
+          if ($url) { Write-Host "tunnel via cloudflared: $url" }
 
-          # 2) localhost.run over ssh/443, no account, https URL
+          # 3) pinggy over ssh/443 (free tier: 60 min, last resort)
           if (-not $url) {
-            Remove-Item C:\fn\ssh.err, C:\fn\ssh.out -Force -ErrorAction SilentlyContinue
-            $ssh = Start-Process -FilePath "$env:SystemRoot\System32\OpenSSH\ssh.exe" -ArgumentList '-p', '443', '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=NUL', '-o', 'ServerAliveInterval=30', '-o', 'ExitOnForwardFailure=yes', '-R', "80:127.0.0.1:$web", 'nokey@localhost.run' -RedirectStandardError C:\fn\ssh.err -RedirectStandardOutput C:\fn\ssh.out -PassThru -WindowStyle Hidden
+            Remove-Item C:\fn\pg.err, C:\fn\pg.out -Force -ErrorAction SilentlyContinue
+            $pg = Start-Process -FilePath "$env:SystemRoot\System32\OpenSSH\ssh.exe" -ArgumentList '-p', '443', '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=NUL', '-o', 'ServerAliveInterval=30', '-o', 'ExitOnForwardFailure=yes', '-R0:127.0.0.1:' + $web, 'a.pinggy.io' -RedirectStandardError C:\fn\pg.err -RedirectStandardOutput C:\fn\pg.out -PassThru -WindowStyle Hidden
             $cand = $null
             for ($i = 0; $i -lt 25; $i++) {
               Start-Sleep 2
-              foreach ($f in 'C:\fn\ssh.err', 'C:\fn\ssh.out') {
-                if (Test-Path $f) {
-                  $m = Select-String -Path $f -Pattern 'https://[a-z0-9-]+\.lhr\.life' -AllMatches | Select-Object -First 1
-                  if ($m) { $cand = $m.Matches[0].Value; break }
-                }
-              }
-              if ($cand -or $ssh.HasExited) { break }
+              $m = Select-String -Path C:\fn\pg.out, C:\fn\pg.err -Pattern 'https://[a-z0-9.-]+\.run\.pinggy-free\.link' -AllMatches -ErrorAction SilentlyContinue | Select-Object -First 1
+              if ($m) { $cand = $m.Matches[0].Value; break }
+              if ($pg.HasExited) { break }
             }
-            if ($cand -and (Test-Dashboard $cand)) { $url = $cand; $kind = 'ssh' }
+            if ($cand -and (Test-Dashboard $cand)) { $url = $cand; $kind = 'pinggy' }
             else {
-              try { Stop-Process -Id $ssh.Id -Force -ErrorAction SilentlyContinue } catch {}
-              Get-Content C:\fn\ssh.err -ErrorAction SilentlyContinue | Select-Object -Last 6 | Write-Host
-              Write-Host 'localhost.run: no reachable tunnel, trying bore'
+              try { Stop-Process -Id $pg.Id -Force -ErrorAction SilentlyContinue } catch {}
+              Write-Host 'pinggy: no reachable tunnel'
             }
           }
 
-          # 3) bore.pub plain TCP tunnel, no account, no expiry
-          if (-not $url) {
-            curl.exe -fsSL 'https://github.com/ekzhang/bore/releases/download/v0.6.0/bore-v0.6.0-x86_64-pc-windows-msvc.zip' -o C:\fn\bore.zip
-            Expand-Archive C:\fn\bore.zip -DestinationPath C:\fn\bore -Force
-            $boreExe = (Get-ChildItem C:\fn\bore -Filter bore.exe -Recurse | Select-Object -First 1).FullName
-            Remove-Item C:\fn\bore.err, C:\fn\bore.out -Force -ErrorAction SilentlyContinue
-            $bore = Start-Process -FilePath $boreExe -ArgumentList 'local', "$web", '--to', 'bore.pub' -RedirectStandardError C:\fn\bore.err -RedirectStandardOutput C:\fn\bore.out -PassThru -WindowStyle Hidden
-            $cand = $null
-            for ($i = 0; $i -lt 30; $i++) {
-              Start-Sleep 1
-              foreach ($f in 'C:\fn\bore.out', 'C:\fn\bore.err') {
-                if (Test-Path $f) {
-                  $m = Select-String -Path $f -Pattern 'bore\.pub:(\d+)' -AllMatches | Select-Object -First 1
-                  if ($m) { $cand = 'http://bore.pub:' + $m.Matches[0].Groups[1].Value; break }
-                }
-              }
-              if ($cand -or $bore.HasExited) { break }
-            }
-            if ($cand -and (Test-Dashboard $cand)) { $url = $cand; $kind = 'bore' }
-            else { Write-Host 'bore: no reachable tunnel' }
-          }
-
-          if (-not $url) { throw 'no tunnel came up (cloudflared / localhost.run / bore all failed)' }
+          if (-not $url) { throw 'no tunnel came up (serveo / cloudflared / pinggy all failed)' }
           $url | Set-Content C:\fn\tunnel_url.txt
           $kind | Set-Content C:\fn\tunnel_kind.txt
           Write-Host "TUNNEL [$kind]: $url"
@@ -170,7 +160,7 @@ jobs:
             '## FiveNine panel is up on GitHub Actions'
             ''
             "- Dashboard: $url/  (login code = contents of mqtt_token.txt)"
-            "- Tunnel: $kind (ephemeral, dies with this job, max ~5h30m)"
+            "- Tunnel: $kind (ephemeral, dies with this job, max ~5h30m; keepalive reconnects serveo on drop)"
             '- MQTT relay: broker.hivemq.com:1883 (implants reach the panel outbound)'
             "- State: artifact panel-state-${{ github.run_id }}, cache fn-panel-db"
           ) -join "`n"
@@ -180,13 +170,39 @@ jobs:
       - name: Keep alive
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Continue'
+          function Test-Dashboard([string]$u) {
+            for ($i = 0; $i -lt 15; $i++) {
+              $code = & curl.exe -s -o NUL -m 12 -w "%{http_code}" "$u/" 2>$null
+              if ($code -eq '200') { return $true }
+              Start-Sleep 3
+            }
+            return $false
+          }
           $kind = (Get-Content C:\fn\tunnel_kind.txt -Raw).Trim()
-          $tunnelProc = switch ($kind) { 'cloudflared' { 'cloudflared' } 'ssh' { 'ssh' } 'bore' { 'bore' } default { $kind } }
+          $tunnelProc = switch ($kind) { 'serveo' { 'ssh' } 'pinggy' { 'ssh' } 'cloudflared' { 'cloudflared' } default { $kind } }
           $deadline = (Get-Date).AddMinutes(320)
           while ((Get-Date) -lt $deadline) {
             Start-Sleep 60
             if (-not (Get-Process FiveNine -ErrorAction SilentlyContinue)) { throw 'panel process exited' }
-            if (-not (Get-Process $tunnelProc -ErrorAction SilentlyContinue)) { throw "tunnel process ($tunnelProc) exited" }
+            if (-not (Get-Process $tunnelProc -ErrorAction SilentlyContinue)) {
+              Write-Host "[!] tunnel process ($tunnelProc) exited, reconnecting serveo"
+              Remove-Item C:\fn\sv.err, C:\fn\sv.out -Force -ErrorAction SilentlyContinue
+              $sv = Start-Process -FilePath "$env:SystemRoot\System32\OpenSSH\ssh.exe" -ArgumentList '-p', '443', '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=NUL', '-o', 'ServerAliveInterval=30', '-o', 'ExitOnForwardFailure=yes', '-R', '80:127.0.0.1:8081', 'serveo.net' -RedirectStandardError C:\fn\sv.err -RedirectStandardOutput C:\fn\sv.out -PassThru -WindowStyle Hidden
+              $cand = $null
+              for ($i = 0; $i -lt 25; $i++) {
+                Start-Sleep 2
+                $m = Select-String -Path C:\fn\sv.err, C:\fn\sv.out -Pattern 'https://[a-z0-9-]+\.serveousercontent\.com' -AllMatches -ErrorAction SilentlyContinue | Select-Object -First 1
+                if ($m) { $cand = $m.Matches[0].Value; break }
+                if ($sv.HasExited) { break }
+              }
+              if (-not ($cand -and (Test-Dashboard $cand))) { throw 'tunnel died and serveo reconnect failed' }
+              $cand | Set-Content C:\fn\tunnel_url.txt
+              'serveo' | Set-Content C:\fn\tunnel_kind.txt
+              $tunnelProc = 'ssh'
+              Write-Host "TUNNEL [serveo]: $cand"
+              Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "- NEW Dashboard after reconnect: $cand/"
+            }
           }
           Write-Host '[+] keepalive window finished, next scheduled run takes over'
 
@@ -197,9 +213,9 @@ jobs:
           name: panel-state-${{ github.run_id }}
           path: |
             C:\fn\panel.db
+            C:\fn\sv.err
             C:\fn\cf.err
-            C:\fn\ssh.err
-            C:\fn\bore.out
+            C:\fn\pg.out
             C:\fn\panel.err
             C:\fn\tunnel_url.txt
             C:\fn\tunnel_kind.txt
