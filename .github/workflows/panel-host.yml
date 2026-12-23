@@ -165,11 +165,8 @@ jobs:
             "- State: artifact panel-state-${{ github.run_id }}, cache fn-panel-db"
           ) -join "`n"
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value $sum
-          exit 0
 
-      - name: Keep alive
-        shell: pwsh
-        run: |
+          # hosted runner kills child processes when a step ends: keep panel+tunnel+keepalive in this one step
           $ErrorActionPreference = 'Continue'
           function Test-Dashboard([string]$u) {
             for ($i = 0; $i -lt 15; $i++) {
