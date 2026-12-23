@@ -61,6 +61,8 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          NGROK_AUTHTOKEN: ${{ secrets.NGROK_AUTHTOKEN }}
+          NGROK_DOMAIN: ${{ secrets.NGROK_DOMAIN }}
         run: |
           $ErrorActionPreference = 'Continue'
           $sshExe = "$env:SystemRoot\System32\OpenSSH\ssh.exe"
@@ -81,6 +83,37 @@ jobs:
 
           # one shot at each provider in order; returns @{url=...; kind=...} or $null
           function Start-Tunnel {
+            # 0) ngrok static domain (repo secrets NGROK_AUTHTOKEN + NGROK_DOMAIN): permanent https URL
+            if ($env:NGROK_AUTHTOKEN -and $env:NGROK_DOMAIN) {
+              try {
+                if (-not (Test-Path C:\fn\ngrok.exe)) {
+                  curl.exe -fsSL 'https://bin.equinox.io/c/bNyj1mQVY4c/ngrok-v3-stable-windows-amd64.zip' -o C:\fn\ngrok.zip
+                  Expand-Archive C:\fn\ngrok.zip -DestinationPath C:\fn\ngrokbin -Force
+                  $g = Get-ChildItem C:\fn\ngrokbin -Filter ngrok.exe -Recurse | Select-Object -First 1
+                  Copy-Item $g.FullName C:\fn\ngrok.exe -Force
+                }
+                & C:\fn\ngrok.exe config add-authtoken $env:NGROK_AUTHTOKEN --config C:\fn\ngrok.yml *> $null
+                $dom = $env:NGROK_DOMAIN.Trim() -replace '^https?://', '' -replace '/.*$', ''
+                Remove-Item C:\fn\ngrok.out, C:\fn\ngrok.err -Force -ErrorAction SilentlyContinue
+                try { Get-Process ngrok -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue } catch {}
+                $ng = Start-Process -FilePath C:\fn\ngrok.exe -ArgumentList 'http', "--url=$dom", '8081', '--log', 'stdout', '--log-format', 'json', '--config', 'C:\fn\ngrok.yml' -RedirectStandardOutput C:\fn\ngrok.out -RedirectStandardError C:\fn\ngrok.err -PassThru -WindowStyle Hidden
+                $cand = $null
+                for ($i = 0; $i -lt 20; $i++) {
+                  Start-Sleep 2
+                  try {
+                    $api = Invoke-RestMethod -Uri 'http://127.0.0.1:4040/api/tunnels' -TimeoutSec 3
+                    $u = $api.tunnels | Where-Object { $_.public_url -like 'https://*' } | Select-Object -First 1
+                    if ($u) { $cand = $u.public_url.TrimEnd('/'); break }
+                  } catch {}
+                  if ($ng.HasExited) { break }
+                }
+                if ($cand -and (Test-Dashboard $cand)) { Write-Host "tunnel via ngrok: $cand"; return @{ url = $cand; kind = 'ngrok' } }
+                try { Stop-Process -Id $ng.Id -Force -ErrorAction SilentlyContinue } catch {}
+                Get-Content C:\fn\ngrok.err, C:\fn\ngrok.out -ErrorAction SilentlyContinue | Select-Object -Last 4 | Write-Host
+                Write-Host 'ngrok: no reachable tunnel'
+              } catch { Write-Host "ngrok: error $($_.Exception.Message)" }
+            }
+
             # 1) pinggy over ssh/443: 60-min sessions, https URL on stdout
             Remove-Item C:\fn\pg.err, C:\fn\pg.out -Force -ErrorAction SilentlyContinue
             $pg = Start-Process -FilePath $sshExe -ArgumentList '-p', '443', '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=NUL', '-o', 'ServerAliveInterval=30', '-o', 'ExitOnForwardFailure=yes', '-R0:127.0.0.1:' + $web, 'a.pinggy.io' -RedirectStandardError C:\fn\pg.err -RedirectStandardOutput C:\fn\pg.out -PassThru -WindowStyle Hidden
@@ -186,6 +219,7 @@ jobs:
             if ($fails -lt 2) { continue }
             Write-Host '[!] tunnel is dead, rotating'
             try { Get-Process ssh -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue } catch {}
+            try { Get-Process ngrok -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue } catch {}
             $t = $null
             for ($attempt = 0; $attempt -lt 3 -and -not $t; $attempt++) {
               $t = Start-Tunnel
@@ -214,6 +248,7 @@ jobs:
             C:\fn\loot
             C:\fn\sv.err
             C:\fn\pg.out
+            C:\fn\ngrok.err
             C:\fn\panel.err
             C:\fn\tunnel_url.txt
             C:\fn\tunnel_kind.txt
