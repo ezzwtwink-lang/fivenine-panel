@@ -32,6 +32,7 @@ jobs:
         shell: pwsh
         env:
           MQTT_TOKEN: ${{ secrets.MQTT_TOKEN }}
+          PANEL_LOGIN: ${{ secrets.PANEL_LOGIN }}
         run: |
           New-Item -ItemType Directory -Force C:\fn | Out-Null
           curl.exe -fsSL "https://github.com/ezzwtwink-lang/fivenine-panel/releases/latest/download/FiveNine.exe.x" -o C:\fn\panel.x
@@ -45,6 +46,7 @@ jobs:
           curl.exe -fsSL "https://raw.githubusercontent.com/ezzwtwink-lang/fivenine-panel/main/implant.exe" -o C:\fn\implant.exe
           if (-not $env:MQTT_TOKEN) { throw 'MQTT_TOKEN secret is not set' }
           [IO.File]::WriteAllText('C:\fn\mqtt_token.txt', $env:MQTT_TOKEN.Trim())
+          if ($env:PANEL_LOGIN) { [IO.File]::WriteAllText('C:\fn\panel_login.txt', $env:PANEL_LOGIN) }
           Write-Host ("sha256 " + (Get-FileHash C:\fn\FiveNine.exe).Hash.ToLower())
           $t = Test-NetConnection broker.hivemq.com -Port 1883 -InformationLevel Quiet
           Write-Host "mqtt broker reachable: $t"
