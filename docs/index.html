@@ -2,44 +2,102 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex">
 <meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#0b0b0c">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="FiveNine">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="apple-touch-icon" href="./icon-180.png">
+<link rel="icon" type="image/png" href="./icon-192.png">
 <title>FiveNine</title>
 <style>
-  body { margin: 0; background: #0e0e0e; color: #d6d6d2; font: 14px Consolas, "Cascadia Mono", monospace; display: flex; min-height: 100vh; align-items: center; justify-content: center; text-align: center; }
-  .b { max-width: 560px; padding: 24px; }
-  h2 { margin: 0 0 14px; font-weight: 600; letter-spacing: 1px; }
-  a { color: #e26064; }
-  .muted { color: #8a8a86; font-size: 12px; }
+  :root { color-scheme: dark; --bg:#0b0b0c; --panel:#121213; --surf:#1a1a1c; --border:#2a2a2d; --text:#d6d6d2; --muted:#969692; --faint:#60605e; --accent:#e26064; --fill:#c04046; --good:#8ca892; --bad:#c4605c; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--text); font:14px Consolas,"Cascadia Mono","Courier New",monospace; overflow:hidden; }
+  body { display:flex; flex-direction:column; }
+  .bar { display:flex; align-items:center; gap:8px; padding:8px 10px; background:var(--panel); border-bottom:1px solid var(--border); flex:none; }
+  .brand { font-weight:700; letter-spacing:.12em; color:var(--accent); font-size:15px; text-transform:uppercase; }
+  .st { flex:1; min-width:0; color:var(--muted); font-size:11.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .st.ok { color:var(--good); }
+  .st.bad { color:var(--bad); }
+  button { min-height:34px; padding:4px 12px; border-radius:6px; border:1px solid var(--border); background:var(--surf); color:var(--text); font:inherit; font-size:12.5px; cursor:pointer; }
+  button:hover { border-color:var(--accent); }
+  button.p { background:var(--fill); border-color:var(--accent); color:#fafaf8; }
+  iframe { flex:1; width:100%; border:0; background:var(--bg); display:block; }
+  .overlay { position:fixed; inset:0; display:none; align-items:center; justify-content:center; background:rgba(5,5,6,.82); z-index:10; padding:16px; }
+  .overlay.on { display:flex; }
+  .card { width:min(380px,100%); background:var(--panel); border:1px solid var(--border); border-top:2px solid var(--accent); border-radius:10px; padding:18px; }
+  .card h1 { margin:0 0 10px; font-size:16px; letter-spacing:.1em; color:var(--accent); }
+  .card p { margin:0 0 12px; color:var(--muted); font-size:12.5px; line-height:1.5; }
+  .card input { width:100%; min-height:40px; padding:8px 10px; background:#080809; border:1px solid var(--border); border-radius:6px; color:var(--text); font:inherit; outline:none; }
+  .card input:focus { border-color:var(--accent); }
+  .card .row { display:flex; gap:8px; margin-top:10px; }
 </style>
 </head>
 <body>
-<div class="b">
-  <h2>FiveNine</h2>
-  <p id="msg">Ищу актуальный адрес панели…</p>
-  <p><a id="fb" href="https://github.com/ezzwtwink-lang/fivenine-panel/issues/1" hidden>issue #1 — текущий Dashboard URL</a></p>
-  <p class="muted">Постоянная ссылка. Чтобы входить без ввода кода — добавь в закладку <code>#код</code> (содержимое mqtt_token.txt) в конце адреса этой страницы.</p>
+<div class="bar">
+  <span class="brand">FiveNine</span>
+  <span id="st" class="st">поиск панели…</span>
+  <button id="codeBtn" title="код доступа">код</button>
+  <button id="relBtn" title="обновить">⟳</button>
+</div>
+<iframe id="fr" allow="clipboard-read; clipboard-write" referrerpolicy="no-referrer"></iframe>
+<div id="ov" class="overlay">
+  <div class="card">
+    <h1>FiveNine</h1>
+    <p>Введи код доступа (содержимое mqtt_token.txt). Он сохранится на этом устройстве, адрес панели приложение находит само.</p>
+    <input id="code" type="password" placeholder="код доступа" autocomplete="off" spellcheck="false">
+    <div class="row"><button id="ok" class="p">Открыть</button></div>
+  </div>
 </div>
 <script>
 (function () {
-  var tok = (location.hash || '').replace(/^#/, '').trim();
   var ISSUE = 'https://api.github.com/repos/ezzwtwink-lang/fivenine-panel/issues/1';
-  function fail(e) {
-    document.getElementById('msg').textContent = 'Не удалось получить адрес панели (' + (e && e.message ? e.message : 'network') + '). Открой issue и возьми Dashboard URL оттуда.';
-    document.getElementById('fb').hidden = false;
+  var fr = document.getElementById('fr'), st = document.getElementById('st'), ov = document.getElementById('ov'), code = document.getElementById('code');
+  function getTok() {
+    var h = (location.hash || '').replace(/^#/, '').trim();
+    if (h && /^[0-9a-f]{12,32}$/.test(h)) { try { localStorage.setItem('fn_token', h); } catch (e) {} }
+    try { return (localStorage.getItem('fn_token') || '').trim(); } catch (e) { return h; }
   }
-  fetch(ISSUE, { headers: { 'Accept': 'application/vnd.github+json' }, cache: 'no-store' })
-    .then(function (r) { if (!r.ok) throw new Error('github ' + r.status); return r.json(); })
-    .then(function (j) {
-      var m = /Dashboard:\s*(https:\/\/[^\s]+)/.exec(j.body || '');
-      if (!m) throw new Error('no Dashboard line in issue');
-      var base = m[1].replace(/\/+$/, '');
-      var target = tok ? (base + '/go?token=' + encodeURIComponent(tok)) : (base + '/');
-      document.getElementById('msg').textContent = 'Перехожу на ' + base + ' …';
-      location.replace(target);
-    })
-    .catch(fail);
+  var token = getTok();
+  var lastBase = '';
+  function setStatus(t, cls) { st.textContent = t; st.className = 'st ' + (cls || ''); }
+  var btn = document.getElementById('codeBtn');
+  btn.addEventListener('click', function () { code.value = token; ov.classList.add('on'); code.focus(); });
+  document.getElementById('ok').addEventListener('click', function () {
+    var v = code.value.trim().toLowerCase();
+    if (!/^[0-9a-f]{12,32}$/.test(v)) { code.focus(); return; }
+    token = v;
+    try { localStorage.setItem('fn_token', v); } catch (e) {}
+    ov.classList.remove('on');
+    resolve(true);
+  });
+  code.addEventListener('keydown', function (e) { if (e.key === 'Enter') document.getElementById('ok').click(); });
+  document.getElementById('relBtn').addEventListener('click', function () { resolve(true); });
+  function load(base) {
+    var u = base + '/t/' + token + '/';
+    setStatus('онлайн · ' + base.replace(/^https?:\/\//, ''), 'ok');
+    if (fr.src !== u) fr.src = u;
+  }
+  function resolve(force) {
+    fetch(ISSUE, { headers: { 'Accept': 'application/vnd.github+json' }, cache: 'no-store' })
+      .then(function (r) { if (!r.ok) throw new Error('github ' + r.status); return r.json(); })
+      .then(function (j) {
+        var m = /Dashboard:\s*(https:\/\/[^\s]+)/.exec(j.body || '');
+        if (!m) throw new Error('нет строки Dashboard в issue');
+        var base = m[1].replace(/\/+$/, '');
+        if (base !== lastBase || force) { lastBase = base; load(base); }
+        else setStatus('онлайн · ' + base.replace(/^https?:\/\//, ''), 'ok');
+      })
+      .catch(function (e) { setStatus('нет связи с GitHub (' + e.message + ')', 'bad'); });
+  }
+  if (!token) { ov.classList.add('on'); } else { resolve(true); }
+  setInterval(function () { if (token) resolve(false); }, 15000);
+  if ('serviceWorker' in navigator) { navigator.serviceWorker.register('./sw.js').catch(function () {}); }
 })();
 </script>
 </body>
