@@ -55,6 +55,7 @@ def main():
     warm = {"browser": None}  # pre-launched default browser, adopted by the first profile-less open
     queued = []  # list used as a small front-queue: commands that arrived while a wheel was coalescing
     inbox = queue.Queue()
+    _EOF = object()
     empty_reply = json.dumps({"ok": True, "url": "", "title": "", "png": "", "error": ""})
 
     def reader():
@@ -69,9 +70,10 @@ def main():
                     inbox.put(json.loads(ln))
                 except Exception as e:
                     inbox.put({"_bad": str(e)})
-        except Exception:
-            pass
-        inbox.put(None)
+        except Exception as e:
+            inbox.put({"_reader_error": "%s: %s" % (type(e).__name__, e)})
+        finally:
+            inbox.put(_EOF)
 
     threading.Thread(target=reader, daemon=True).start()
 
@@ -141,17 +143,24 @@ def main():
                     browser = pw.firefox.launch(headless=True, firefox_user_prefs=FIREFOX_PREFS)
                 slot["browser"] = browser
                 ctx = browser.new_context(viewport={"width": VIEW_W, "height": VIEW_H})
-            slot["ctx"] = ctx
-            page = ctx.pages[0] if ctx.pages else ctx.new_page()
-            page.set_default_timeout(NAV_TIMEOUT_MS)
-            page.set_default_navigation_timeout(NAV_TIMEOUT_MS)
-            slot["page"] = page
-            cache[key] = slot
+            try:
+                slot["ctx"] = ctx
+                page = ctx.pages[0] if ctx.pages else ctx.new_page()
+                page.set_default_timeout(NAV_TIMEOUT_MS)
+                page.set_default_navigation_timeout(NAV_TIMEOUT_MS)
+                slot["page"] = page
+                cache[key] = slot
+            except Exception:
+                close_slot(slot)
+                raise
         page = slot["page"]
         ctx = slot["ctx"]
         cookie_error = ""
         cookies = []
         for c in cmd.get("cookies") or []:
+            if not isinstance(c, dict):
+                cookie_error = "cookies: entry must be an object"
+                continue
             name = c.get("name") or ""
             if not name:
                 continue
@@ -216,9 +225,12 @@ def main():
         }
 
     def reply(obj):
-        sys.stdout.write(json.dumps(obj))
-        sys.stdout.write("\n")
-        sys.stdout.flush()
+        try:
+            sys.stdout.write(json.dumps(obj) + "\n")
+            sys.stdout.flush()
+        except (BrokenPipeError, OSError):
+            close_all()
+            raise SystemExit(0)
 
     def drain_available():
         """Every command already sitting in the queue (non-blocking)."""
@@ -251,8 +263,14 @@ def main():
             cmd = queued.pop(0)
         else:
             cmd = inbox.get()
-        if cmd is None:
+        if cmd is _EOF:
             break
+        if not isinstance(cmd, dict):
+            reply({"ok": False, "error": "command must be a JSON object"})
+            continue
+        if "_reader_error" in cmd:
+            reply({"ok": False, "error": "stdin: %s" % cmd["_reader_error"]})
+            continue
         if "_bad" in cmd:
             reply({"ok": False, "error": "bad json: %s" % cmd["_bad"]})
             continue
@@ -261,7 +279,13 @@ def main():
         want_title = False
         try:
             if op == "open":
-                page, error = open_page(cmd)
+                previous_page = page
+                page = None
+                try:
+                    page, error = open_page(cmd)
+                except Exception:
+                    page = previous_page
+                    raise
                 want_title = True
             elif op == "goto":
                 if page is None:
@@ -284,8 +308,9 @@ def main():
                     y = float(cmd.get("y", 0))
                     dy = float(cmd.get("dy", 0))
                     for nxt in drain_available():
-                        if nxt is None or "_bad" in nxt:
+                        if nxt is _EOF or not isinstance(nxt, dict) or "_bad" in nxt:
                             queued.append(nxt)
+                            break
                         elif nxt.get("op") == "wheel":
                             dy += float(nxt.get("dy", 0))
                             x = float(nxt.get("x", x))
