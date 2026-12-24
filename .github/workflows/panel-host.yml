@@ -148,7 +148,7 @@ jobs:
           function Set-StatusIssue([string]$u, [string]$k) {
             $h = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json'; 'User-Agent' = 'fn-panel-host' }
             $api = 'https://api.github.com/repos/ezzwtwink-lang/fivenine-panel'
-            $body = "Dashboard: $u/  (login code = contents of mqtt_token.txt)`nTunnel: $k`nStatus: online, run ${{ github.run_id }}`nUpdated: $((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'))"
+            $body = "Dashboard: $u/  (login code = contents of mqtt_token.txt)`nStable link: https://ezzwtwink-lang.github.io/fivenine-panel/  (always redirects to the current Dashboard; add #<code> to auto-login)`nTunnel: $k`nStatus: online, run ${{ github.run_id }}`nUpdated: $((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'))"
             try {
               $open = Invoke-RestMethod -Headers $h -Uri "$api/issues?state=open&per_page=50"
               $ex = $open | Where-Object { $_.title -eq 'panel-status' -and -not $_.pull_request } | Select-Object -First 1
