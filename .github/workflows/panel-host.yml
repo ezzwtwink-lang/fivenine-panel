@@ -72,15 +72,15 @@ jobs:
           $web = $null
 
           function Test-Dashboard([string]$u) {
-            for ($i = 0; $i -lt 12; $i++) {
-              $code = & curl.exe -s -o NUL -m 12 -w "%{http_code}" "$u/" 2>$null
+            for ($i = 0; $i -lt 10; $i++) {
+              $code = & curl.exe -s -o NUL -m 8 -w "%{http_code}" "$u/" 2>$null
               if ($code -eq '200') { return $true }
-              Start-Sleep 3
+              Start-Sleep 2
             }
             return $false
           }
           function Test-Quick([string]$u) {
-            $code = & curl.exe -s -o NUL -m 12 -w "%{http_code}" "$u/" 2>$null
+            $code = & curl.exe -s -o NUL -m 8 -w "%{http_code}" "$u/" 2>$null
             return $code -eq '200'
           }
 
@@ -117,11 +117,25 @@ jobs:
               } catch { Write-Host "ngrok: error $($_.Exception.Message)" }
             }
 
-            # 1) pinggy over ssh/443: 60-min sessions, https URL on stdout
+            # 1) serveo over ssh/443: ~12-min sessions, hostname appears within seconds (primary)
+            Remove-Item C:\fn\sv.err, C:\fn\sv.out -Force -ErrorAction SilentlyContinue
+            $sv = Start-Process -FilePath $sshExe -ArgumentList '-p', '443', '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=NUL', '-o', 'ServerAliveInterval=30', '-o', 'ExitOnForwardFailure=yes', '-R', "80:127.0.0.1:$web", 'serveo.net' -RedirectStandardError C:\fn\sv.err -RedirectStandardOutput C:\fn\sv.out -PassThru -WindowStyle Hidden
+            $cand = $null
+            for ($i = 0; $i -lt 15; $i++) {
+              Start-Sleep 1
+              $m = Select-String -Path C:\fn\sv.err, C:\fn\sv.out -Pattern 'https://[a-z0-9-]+\.serveousercontent\.com' -AllMatches -ErrorAction SilentlyContinue | Select-Object -First 1
+              if ($m) { $cand = $m.Matches[0].Value; break }
+              if ($sv.HasExited) { break }
+            }
+            if ($cand -and (Test-Dashboard $cand)) { Write-Host "tunnel via serveo: $cand"; return @{ url = $cand; kind = 'serveo' } }
+            try { Stop-Process -Id $sv.Id -Force -ErrorAction SilentlyContinue } catch {}
+            Write-Host 'serveo: no reachable tunnel'
+
+            # 2) pinggy over ssh/443: 60-min sessions, last resort from runners
             Remove-Item C:\fn\pg.err, C:\fn\pg.out -Force -ErrorAction SilentlyContinue
             $pg = Start-Process -FilePath $sshExe -ArgumentList '-p', '443', '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=NUL', '-o', 'ServerAliveInterval=30', '-o', 'ExitOnForwardFailure=yes', '-R0:127.0.0.1:' + $web, 'a.pinggy.io' -RedirectStandardError C:\fn\pg.err -RedirectStandardOutput C:\fn\pg.out -PassThru -WindowStyle Hidden
             $cand = $null
-            for ($i = 0; $i -lt 20; $i++) {
+            for ($i = 0; $i -lt 15; $i++) {
               Start-Sleep 2
               $m = Select-String -Path C:\fn\pg.out, C:\fn\pg.err -Pattern 'https://[a-z0-9.-]+\.run\.pinggy-free\.link' -AllMatches -ErrorAction SilentlyContinue | Select-Object -First 1
               if ($m) { $cand = $m.Matches[0].Value; break }
@@ -130,20 +144,6 @@ jobs:
             if ($cand -and (Test-Dashboard $cand)) { Write-Host "tunnel via pinggy: $cand"; return @{ url = $cand; kind = 'pinggy' } }
             try { Stop-Process -Id $pg.Id -Force -ErrorAction SilentlyContinue } catch {}
             Write-Host 'pinggy: no reachable tunnel'
-
-            # 2) serveo over ssh/443: 12-min sessions, instant hostname
-            Remove-Item C:\fn\sv.err, C:\fn\sv.out -Force -ErrorAction SilentlyContinue
-            $sv = Start-Process -FilePath $sshExe -ArgumentList '-p', '443', '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=NUL', '-o', 'ServerAliveInterval=30', '-o', 'ExitOnForwardFailure=yes', '-R', "80:127.0.0.1:$web", 'serveo.net' -RedirectStandardError C:\fn\sv.err -RedirectStandardOutput C:\fn\sv.out -PassThru -WindowStyle Hidden
-            $cand = $null
-            for ($i = 0; $i -lt 25; $i++) {
-              Start-Sleep 2
-              $m = Select-String -Path C:\fn\sv.err, C:\fn\sv.out -Pattern 'https://[a-z0-9-]+\.serveousercontent\.com' -AllMatches -ErrorAction SilentlyContinue | Select-Object -First 1
-              if ($m) { $cand = $m.Matches[0].Value; break }
-              if ($sv.HasExited) { break }
-            }
-            if ($cand -and (Test-Dashboard $cand)) { Write-Host "tunnel via serveo: $cand"; return @{ url = $cand; kind = 'serveo' } }
-            try { Stop-Process -Id $sv.Id -Force -ErrorAction SilentlyContinue } catch {}
-            Write-Host 'serveo: no reachable tunnel'
             return $null
           }
 
@@ -206,10 +206,15 @@ jobs:
           $deadline = (Get-Date).AddMinutes(320)
           $lastIssue = Get-Date
           $fails = 0
+          $rotatedAt = Get-Date
           while ((Get-Date) -lt $deadline) {
-            Start-Sleep 25
+            Start-Sleep 20
             if (-not (Get-Process FiveNine -ErrorAction SilentlyContinue)) { throw 'panel process exited' }
-            if (Test-Quick $url) {
+            $ok = Test-Quick $url
+            $age = ((Get-Date) - $rotatedAt).TotalSeconds
+            # serveo/pinggy sessions expire after ~12 min: rotate proactively while the old host is still up
+            $due = ($kind -ne 'ngrok') -and ($age -gt 630)
+            if ($ok -and -not $due) {
               $fails = 0
               if (((Get-Date) - $lastIssue).TotalSeconds -gt 600) {
                 Set-StatusIssue $url $kind
@@ -217,20 +222,23 @@ jobs:
               }
               continue
             }
-            $fails++
-            Write-Host "[!] public check failed ($fails): $url"
-            if ($fails -lt 2) { continue }
-            Write-Host '[!] tunnel is dead, rotating'
+            if (-not $ok) {
+              $fails++
+              Write-Host "[!] public check failed ($fails): $url"
+              if ($fails -lt 2) { continue }
+            }
+            if ($due) { Write-Host "[!] tunnel age $([int]$age)s: proactive rotation" } else { Write-Host '[!] tunnel is dead, rotating' }
             try { Get-Process ssh -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue } catch {}
             try { Get-Process ngrok -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue } catch {}
             $t = $null
-            for ($attempt = 0; $attempt -lt 3 -and -not $t; $attempt++) {
+            for ($attempt = 0; $attempt -lt 2 -and -not $t; $attempt++) {
               $t = Start-Tunnel
-              if (-not $t) { Start-Sleep 5 }
+              if (-not $t) { Start-Sleep 3 }
             }
             if (-not $t) { Write-Host '[!] rotation failed, will retry on the next cycle'; $fails = 1; continue }
             $url = $t.url
             $kind = $t.kind
+            $rotatedAt = Get-Date
             $url | Set-Content C:\fn\tunnel_url.txt
             $kind | Set-Content C:\fn\tunnel_kind.txt
             $fails = 0
